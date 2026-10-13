@@ -39,6 +39,8 @@
     try {
       const a = args[0];
       const url = typeof a === "string" ? a : a?.url || String(a);
+      const ownRequest = new Headers(args[1]?.headers || (a instanceof Request ? a.headers : undefined)).has("x-wmq-bypass");
+      if (ownRequest) return res;
       const isCollection = COLLECTION_RE.test(url);
       if (!res.ok || (!isCollection && !SALES_RE.test(url))) return res;
       const data = await res.clone().json();

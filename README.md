@@ -1,23 +1,49 @@
-# Wiki Masters QoL – Prix du marché
+<p align="center">
+  <img src="docs/images/banner.webp" alt="Wiki Masters QoL, avec une collection triée par prix et le panneau de l'extension" width="100%">
+</p>
 
-Petite extension de confort pour [Wiki Masters](https://www.wiki-masters.com/) : elle **mémorise le prix moyen du marché** de tes cartes et te permet de **trier ta collection par prix**.
+<h1 align="center">Wiki Masters QoL</h1>
 
-Aucun clic automatique, aucune vente, aucune enchère : l'extension ne fait que lire. Le scan, lancé par toi, envoie les mêmes requêtes de lecture que le site (ta collection, puis le prix moyen de chaque carte), à cadence modérée. Seules **tes** cartes sont lues : rien n'est enregistré ni affiché sur la collection d'un ami.
+<p align="center">
+  <strong>Le prix moyen du marché sur chaque carte, et ta collection triée par prix.</strong><br>
+  Extension pour Chrome, Opera GX, Brave, Edge et Firefox.
+</p>
 
----
+<p align="center">
+  <a href="https://github.com/Kitsoune/wm-qol/releases/latest"><img src="https://img.shields.io/github/v/release/Kitsoune/wm-qol?color=34d399" alt="Dernière version"></a>
+  <img src="https://img.shields.io/badge/Chrome-Manifest%20V3-12382b?logo=googlechrome&logoColor=white" alt="Chrome Manifest V3">
+  <img src="https://img.shields.io/badge/Firefox-compatible-12382b?logo=firefoxbrowser&logoColor=white" alt="Firefox compatible">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-12382b" alt="Licence MIT"></a>
+</p>
 
-## 📥 Téléchargement
+Petite extension de confort pour [Wiki Masters](https://www.wiki-masters.com/). Elle **mémorise le prix moyen du marché** de tes cartes et **trie toute ta collection**, toutes pages confondues.
+
+<p align="center">
+  <img src="docs/images/vue.webp" alt="La collection triée par prix, avec le panneau de l'extension ouvert" width="100%">
+</p>
+
+<p align="center"><sub>Les cartes et les prix de ces images sont des données de démonstration.</sub></p>
+
+## Elle ne fait que lire
+
+- **Aucun clic automatique**, aucune vente, aucune enchère.
+- Le scan, lancé par toi, envoie les mêmes requêtes de lecture que le site, à cadence modérée.
+- Seules **tes** cartes sont lues. Rien n'est enregistré ni affiché sur la collection d'un ami.
+
+## Ce que tu vois
+
+| Top prix | Stats |
+| :---: | :---: |
+| ![Le classement des cartes les plus chères](docs/images/top.webp) | ![La valeur du compte et son évolution](docs/images/stats.webp) |
+
+## Installation
 
 Rends-toi sur l'onglet [**Releases**](https://github.com/Kitsoune/wm-qol/releases) et télécharge la version correspondant à ton navigateur :
 
 * **Chrome, Opera GX, Brave, Edge** : `wm-qol-chrome-vX.X.X.zip`
 * **Mozilla Firefox** : `wm-qol-firefox-vX.X.X.zip` ou `wm-qol-firefox-vX.X.X.xpi`
 
----
-
-## 🛠️ Installation
-
-### 🌐 Google Chrome, Opera GX, Brave, Edge (Chromium)
+### Google Chrome, Opera GX, Brave, Edge (Chromium)
 
 1. Télécharge et **dézippe** l'archive `wm-qol-chrome-vX.X.X.zip`.
 2. Ouvre la page des extensions de ton navigateur :
@@ -29,9 +55,7 @@ Rends-toi sur l'onglet [**Releases**](https://github.com/Kitsoune/wm-qol/release
 5. Sélectionne le dossier dézippé.
 6. Ouvre ou rafraîchis ta page [Wiki Masters Collection](https://www.wiki-masters.com/collection) !
 
----
-
-### 🦊 Mozilla Firefox
+### Mozilla Firefox
 
 Firefox utilise une architecture différente pour les scripts d'arrière-plan (`background.scripts` au lieu de `service_worker`). Une version dédiée est donc fournie.
 
@@ -48,9 +72,7 @@ Firefox utilise une architecture différente pour les scripts d'arrière-plan (`
 > [!NOTE]
 > **Remarque pour Firefox standard :** Mozilla n'autorise l'installation d'extensions non publiées sur le store officiel qu'en mode temporaire. L'extension reste active tant que Firefox est ouvert. Si tu redémarres Firefox, il te suffit de la recharger en un clic depuis `about:debugging`.
 
----
-
-## 💡 Utilisation
+## Utilisation
 
 Le bouton rond en bas à droite ouvre le panneau (raccourci : `Alt+Maj+Q`).
 
@@ -63,9 +85,7 @@ Le bouton rond en bas à droite ouvre le panneau (raccourci : `Alt+Maj+Q`).
 * **Réglages** : badges, prix abrégés, scan doux, panneau à gauche, surlignage des cartes au-dessus d'un prix, export CSV, effacement des prix.
 * **Mémorisation manuelle** : ouvre une de tes cartes puis « Mettre aux enchères » : le prix moyen affiché est enregistré.
 
----
-
-## 🧑‍💻 Développement & Compilation
+## Développement
 
 Si tu souhaites cloner le dépôt et générer toi-même les packages :
 
@@ -79,3 +99,7 @@ Les archives prêtes pour les deux navigateurs seront créées dans `dist/` :
 * `dist/wm-qol-firefox-vX.X.X.xpi`
 
 `npm test` vérifie la logique de tri et de fusion des prix (`lib.js`).
+
+## Licence
+
+[MIT](LICENSE). Projet indépendant, sans lien avec l'équipe de Wiki Masters.

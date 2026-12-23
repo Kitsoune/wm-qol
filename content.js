@@ -152,6 +152,31 @@
     return got ? "price" : "empty";
   }
 
+  const missingFromList = () => {
+    const have = new Set(raw.list.map((it) => it.card.id));
+    return Object.keys(ids).filter((id) => !have.has(id));
+  };
+
+  let rawTimer = null;
+  function mergeIntoRaw(items) {
+    if (!raw.list.length) return;
+    const have = new Set(raw.list.map((it) => it.card.id));
+    let added = false;
+    for (const it of items) {
+      const c = it?.card;
+      if (c?.id && UUID_RE.test(c.id) && typeof c.wikipedia_title === "string" && !have.has(c.id)) {
+        have.add(c.id);
+        raw.list.push(it);
+        added = true;
+      }
+    }
+    if (!added || rawTimer) return;
+    rawTimer = setTimeout(() => {
+      rawTimer = null;
+      chrome.storage.local.set({ [K.raw]: raw });
+    }, 3000);
+  }
+
   function collectCollection(data) {
     if (!Array.isArray(data?.collection)) return false;
     const agg = {};
@@ -161,6 +186,7 @@
       const a = agg[c.id] || (agg[c.id] = { name: c.wikipedia_title, rarity: rarityCode(c.rarity), count: 0 });
       a.count += Number(it.count) || 1;
     }
+    mergeIntoRaw(data.collection);
     let dirty = false;
     for (const [id, a] of Object.entries(agg)) {
       const cur = ids[id];
@@ -233,24 +259,27 @@
       note(`Vue globale en pause : filtre du site actif (${siteFilter.join(" = ")}).`);
       return reply(null);
     }
-    if (!raw.list.length || (Number.isFinite(req.total) && Number.isFinite(raw.total) && req.total !== raw.total)) {
+    const missing = missingFromList().length;
+    const stale = !raw.list.length || missing > 0 || (Number.isFinite(req.total) && Number.isFinite(raw.total) && req.total !== raw.total);
+    if (stale && canResync()) {
       reply(null);
       return resync();
+    }
+    if (!raw.list.length) {
+      note("Vue globale indisponible : la liste des cartes n'a pas pu être lue. Lance « Tout rafraîchir ».");
+      return reply(null);
     }
     const list = viewList(raw.list, prices, ids, view);
     const size = Number(params.get("limit") || params.get("per_page") || params.get("pageSize")) || raw.pageSize || req.size || 24;
     const page = Math.max(1, parseInt(params.get("page"), 10) || 1);
-    note("");
+    note(missing ? `${fmt(missing)} cartes de ton classement sont absentes de la liste lue : lance « Tout rafraîchir ».` : "");
     reply({ items: list.slice((page - 1) * size, page * size), total: list.length });
   }
 
+  const canResync = () => Date.now() - (Number(sessionStorage.getItem("wmq_resync")) || 0) >= 60000;
+
   async function resync() {
     if (scanning) return;
-    const last = Number(sessionStorage.getItem("wmq_resync")) || 0;
-    if (Date.now() - last < 60000) {
-      viewNote = "Vue globale indisponible : la liste ne correspond pas à ta collection. Lance « Tout rafraîchir ».";
-      return renderBody();
-    }
     sessionStorage.setItem("wmq_resync", String(Date.now()));
     toast("Ta collection a changé : mise à jour de la liste des cartes…", false);
     if (await scanAll("list")) location.reload();
@@ -273,7 +302,7 @@
     syncFlag();
     await chrome.storage.local.set({ [K.view]: view });
     if (reload && ownPage()) {
-      const stale = !raw.list.length || Date.now() - raw.ts > FRESH_MS;
+      const stale = !raw.list.length || missingFromList().length > 0 || Date.now() - raw.ts > FRESH_MS;
       if (!globalActive(view) || !stale || (await scanAll("list"))) return location.reload();
     }
     renderBody();
@@ -314,7 +343,7 @@
       if (shouldStop()) return null;
       let res;
       try {
-        res = await fetch(`/api/my-collection?sort=rarity&page=${page}&stats=${stats}`, { credentials: "same-origin" });
+        res = await fetch(`/api/my-collection?sort=rarity&page=${page}&stats=${stats}`, { credentials: "same-origin", headers: { "x-wmq-bypass": "1" } });
       } catch (_) {
         if (++failures >= 5) {
           abort("Erreur réseau répétée");
@@ -358,24 +387,39 @@
 
   async function loadAllPages(abort, shouldStop) {
     const results = new Map();
+    const extras = [];
+    const seen = new Set();
     let total = null;
     let pageSize = 0;
+    const itemsOf = (d) => (Array.isArray(d?.collection) ? d.collection : []);
+    const remember = (items) => items.forEach((it) => it?.card?.id && seen.add(it.card.id));
     const build = (complete) => {
       const found = {};
       const list = [];
-      for (const p of [...results.keys()].sort((a, b) => a - b)) {
-        for (const it of results.get(p)) {
-          const c = it?.card;
-          if (!c?.id || !UUID_RE.test(c.id) || typeof c.wikipedia_title !== "string") continue;
-          list.push(it);
-          const n = Number(it.count) || 1;
-          if (found[c.id]) found[c.id].count += n;
-          else found[c.id] = { name: c.wikipedia_title, rarity: rarityCode(c.rarity), count: n };
-        }
+      const rows = [...[...results.keys()].sort((a, b) => a - b).flatMap((p) => results.get(p)), ...extras];
+      for (const it of rows) {
+        const c = it?.card;
+        if (!c?.id || !UUID_RE.test(c.id) || typeof c.wikipedia_title !== "string") continue;
+        list.push(it);
+        const n = Number(it.count) || 1;
+        if (found[c.id]) found[c.id].count += n;
+        else found[c.id] = { name: c.wikipedia_title, rarity: rarityCode(c.rarity), count: n };
       }
       return { found, list, total, pageSize, complete };
     };
-    const itemsOf = (d) => (Array.isArray(d?.collection) ? d.collection : []);
+    const runPages = async (from, to, onData) => {
+      let next = from;
+      const worker = async () => {
+        while (!shouldStop() && next <= to) {
+          const p = next++;
+          const data = await fetchCollectionPage(p, 0, abort, shouldStop);
+          if (!data) return;
+          onData(p, itemsOf(data));
+          await sleep(PAGE_DELAY_MS);
+        }
+      };
+      await Promise.all(Array.from({ length: PAGE_CONCURRENCY }, worker));
+    };
 
     setProgress("Collection : page 1…");
     const first = await fetchCollectionPage(1, 1, abort, shouldStop);
@@ -383,24 +427,32 @@
     const firstItems = itemsOf(first);
     if (!firstItems.length) return build(true);
     results.set(1, firstItems);
+    remember(firstItems);
     pageSize = firstItems.length;
     if (Number.isFinite(first.total)) total = first.total;
 
     const lastPage = total > 0 ? Math.min(MAX_PAGES, Math.ceil(total / pageSize)) : null;
     if (lastPage) {
-      let next = 2;
-      const pageWorker = async () => {
-        while (!shouldStop() && next <= lastPage) {
-          const p = next++;
-          const data = await fetchCollectionPage(p, 0, abort, shouldStop);
-          if (!data) return;
-          results.set(p, itemsOf(data));
-          setProgress(`Collection : ${results.size}/${lastPage} pages…`, results.size / lastPage);
-          await sleep(PAGE_DELAY_MS);
-        }
-      };
-      await Promise.all(Array.from({ length: PAGE_CONCURRENCY }, pageWorker));
+      await runPages(2, lastPage, (p, items) => {
+        results.set(p, items);
+        remember(items);
+        setProgress(`Collection : ${results.size}/${lastPage} pages…`, results.size / lastPage);
+      });
       if (shouldStop() || results.size < lastPage) return build(false);
+
+      for (let pass = 0; pass < 2 && seen.size < total && !shouldStop(); pass++) {
+        const before = seen.size;
+        setProgress(`Collection : ${total - seen.size} cartes manquantes, nouvelle lecture…`);
+        await runPages(1, lastPage, (p, items) => {
+          for (const it of items) {
+            if (it?.card?.id && !seen.has(it.card.id)) {
+              seen.add(it.card.id);
+              extras.push(it);
+            }
+          }
+        });
+        if (seen.size === before) break;
+      }
     }
 
     let page = (lastPage || 1) + 1;
@@ -439,7 +491,7 @@
     setProgress("Démarrage…");
 
     let complete = true;
-    const reuse = mode === "new" && raw.list.length && Date.now() - idsFullTs < IDS_REUSE_MS && Object.keys(ids).length > 0;
+    const reuse = mode === "new" && raw.list.length && !missingFromList().length && Date.now() - idsFullTs < IDS_REUSE_MS && Object.keys(ids).length > 0;
     if (!reuse) {
       const r = await loadAllPages(abort, () => stopRequested || aborted);
       complete = r.complete;
@@ -988,6 +1040,10 @@
       out.push(h("div", { className: "wmq-apply" },
         h("span", { className: "wmq-pill" }, "Vue globale active"),
         h("button", { className: "wmq-btn", on: { click: () => commitView({ sort: "off", scope: "all", rar: [], dup: false }, true) } }, "Revenir à l'ordre du site")));
+    }
+    if (raw.list.length) {
+      const missing = missingFromList().length;
+      out.push(h("p", { className: "wmq-note" }, `Liste lue : ${fmt(raw.list.length)} / ${fmt(raw.total || 0)} cartes${missing ? ` · ${fmt(missing)} du classement absentes` : ""}`));
     }
     if (viewNote) out.push(h("p", { className: "wmq-note warn" }, viewNote));
     if (!Object.keys(prices).length) out.push(h("p", { className: "wmq-note" }, "Aucun prix pour l'instant : clique sur « Scanner les nouvelles »."));

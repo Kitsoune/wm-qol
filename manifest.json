@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Wiki Masters QoL – Prix du marché",
-  "version": "0.10.0",
-  "description": "Mémorise le prix moyen du marché de tes cartes Wiki Masters et permet de trier ta collection par prix. Aucune automatisation : l'extension lit seulement ce que le site affiche.",
+  "version": "0.10.1",
+  "description": "Prix du marché de tes cartes Wiki Masters, tri de ta collection et étiquetage en masse à ta demande.",
   "permissions": ["storage", "unlimitedStorage"],
   "host_permissions": [
     "https://www.wiki-masters.com/*",

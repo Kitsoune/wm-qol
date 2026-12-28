@@ -1,5 +1,5 @@
 const assert = require("node:assert");
-const { norm, priceOf, mergePrices, globalActive, viewList, historyPrices, countsBefore, learnedLimits, learnedPause, slotDelay, learnedRate, scanOrder } = require("./lib.js");
+const { norm, priceOf, mergePrices, globalActive, viewList, parseSession, findSupabase, tagNames, unionTags, siteQuery, historyPrices, countsBefore, learnedLimits, learnedPause, slotDelay, learnedRate, scanOrder } = require("./lib.js");
 
 const item = (id, name, rarity, count = 1) => ({ card_id: id, count, card: { id, wikipedia_title: name, rarity } });
 const list = [item("a", "Alpha", "C"), item("b", "Beta", "L", 3), item("c", "Gamma", "SR"), item("d", "Delta", "C")];
@@ -32,6 +32,29 @@ const m = mergePrices(
   { beta: { name: "Beta", byRarity: { L: 450, C: 3 }, prev: { L: 500 }, ts: 9 } }
 );
 assert.deepStrictEqual(m.beta, { name: "Beta", byRarity: { L: 450, C: 3 }, prev: { L: 500 }, ts: 9 });
+
+const b64url = (s) => Buffer.from(s).toString("base64url");
+const sess = { access_token: "tok", expires_at: 2000000000, user: { id: "u1", email: "é@x.fr" } };
+const enc = "base64-" + b64url(JSON.stringify(sess));
+assert.deepStrictEqual(parseSession(`a=1; sb-abc-auth-token=${enc}; b=2`), sess);
+assert.deepStrictEqual(parseSession(`sb-abc-auth-token.1=${enc.slice(30)}; x=y; sb-abc-auth-token.0=${enc.slice(0, 30)}`), sess);
+assert.deepStrictEqual(parseSession(`sb-abc-auth-token=${encodeURIComponent(JSON.stringify(sess))}`), sess);
+assert.strictEqual(parseSession("a=1; b=2"), null);
+assert.strictEqual(parseSession("sb-abc-auth-token=base64-!!!"), null);
+
+const jwt = (payload) => `eyJhbGciOiJIUzI1NiJ9.${b64url(JSON.stringify(payload))}.sig_123`;
+const anon = jwt({ role: "anon", iss: "supabase" });
+const svc = jwt({ role: "service_role" });
+assert.deepStrictEqual(findSupabase(`x="${svc}";a("https://abc123.supabase.co","${anon}")`), { url: "https://abc123.supabase.co", key: anon });
+assert.deepStrictEqual(findSupabase(`u="https://abc.supabase.co",k="sb_publishable_AbC-1"`), { url: "https://abc.supabase.co", key: "sb_publishable_AbC-1" });
+assert.strictEqual(findSupabase(`u="https://abc.supabase.co",k="${svc}"`), null);
+assert.strictEqual(findSupabase("rien"), null);
+
+assert.deepStrictEqual(tagNames({ tags: [{ name: "Poubelle" }, { id: 1 }, "Aéro"] }), ["Poubelle", "Aéro"]);
+assert.deepStrictEqual(tagNames({}), []);
+assert.deepStrictEqual(unionTags(["Reims", "Aéro"], ["Aéro", "Info"]), ["Aéro", "Info", "Reims"]);
+assert.strictEqual(siteQuery("/api/my-collection?sort=rarity&rarity=C&untagged=1&page=3&stats=0"), "sort=rarity&rarity=C&untagged=1");
+assert.strictEqual(siteQuery("https://www.wiki-masters.com/api/my-collection?page=0&q=&sort=name"), "sort=name");
 
 const hist = {
   computed_at: "2026-11-27",

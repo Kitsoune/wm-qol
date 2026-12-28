@@ -57,6 +57,65 @@ const WMQ = (() => {
     return rows.map((x) => x.it);
   }
 
+  const b64urlDecode = (s) => {
+    const b = atob(s.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(s.length / 4) * 4, "="));
+    return new TextDecoder().decode(Uint8Array.from(b, (c) => c.charCodeAt(0)));
+  };
+
+  function parseSession(cookieStr) {
+    let whole = null;
+    const chunks = {};
+    for (const c of (cookieStr || "").split(/;\s*/)) {
+      const i = c.indexOf("=");
+      if (i < 0) continue;
+      const m = /^sb-.+-auth-token(?:\.(\d+))?$/.exec(c.slice(0, i).trim());
+      if (!m) continue;
+      if (m[1] == null) whole = c.slice(i + 1);
+      else chunks[m[1]] = c.slice(i + 1);
+    }
+    const nums = Object.keys(chunks).map(Number).sort((a, b) => a - b);
+    let v = nums.length ? nums.map((n) => chunks[n]).join("") : whole;
+    if (!v) return null;
+    try {
+      v = decodeURIComponent(v);
+      if (v.startsWith("base64-")) v = b64urlDecode(v.slice(7));
+      const s = JSON.parse(v);
+      return Array.isArray(s) ? { access_token: s[0] } : s;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  const jwtRole = (t) => {
+    try {
+      return JSON.parse(b64urlDecode(t.split(".")[1])).role;
+    } catch (_) {
+      return null;
+    }
+  };
+
+  function findSupabase(text) {
+    const m = /https:\/\/[a-z0-9-]+\.supabase\.co/.exec(text || "");
+    if (!m) return null;
+    const from = Math.max(0, m.index - 3000);
+    const near = text.slice(from, m.index + 3000);
+    const keys = [...near.matchAll(/sb_publishable_[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g)]
+      .filter((k) => k[0].startsWith("sb_") || jwtRole(k[0]) === "anon")
+      .sort((a, b) => Math.abs(from + a.index - m.index) - Math.abs(from + b.index - m.index));
+    return keys.length ? { url: m[0], key: keys[0][0] } : null;
+  }
+
+  const tagNames = (it) =>
+    Array.isArray(it?.tags) ? it.tags.map((t) => (typeof t === "string" ? t : t?.name)).filter((n) => typeof n === "string" && n) : [];
+  const unionTags = (a, b) => [...new Set([...(a || []), ...(b || [])])].sort((x, y) => x.localeCompare(y, "fr"));
+
+  function siteQuery(url) {
+    const u = new URL(url, "https://x.invalid");
+    const out = new URLSearchParams();
+    for (const [k, v] of u.searchParams) if (k !== "page" && k !== "stats" && v !== "") out.append(k, v);
+    return out.toString();
+  }
+
   function historyPrices(h) {
     const out = {};
     if (!h || typeof h !== "object" || !h.by_rarity || typeof h.by_rarity !== "object") return null;
@@ -140,7 +199,7 @@ const WMQ = (() => {
       .map((x) => x.item);
   }
 
-  return { norm, rarityCode, entryPrice, priceOf, mergePrices, maxMerge, globalActive, viewList, historyPrices, RATE_WINDOWS, countsBefore, learnedLimits, learnedPause, slotDelay, learnedRate, MIN_BLOCKS, scanOrder };
+  return { norm, rarityCode, entryPrice, priceOf, mergePrices, maxMerge, globalActive, viewList, parseSession, findSupabase, tagNames, unionTags, siteQuery, historyPrices, RATE_WINDOWS, countsBefore, learnedLimits, learnedPause, slotDelay, learnedRate, MIN_BLOCKS, scanOrder };
 })();
 
 if (typeof module !== "undefined") module.exports = WMQ;

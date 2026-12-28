@@ -1,5 +1,5 @@
 (() => {
-  const { norm, rarityCode, entryPrice, priceOf, mergePrices, maxMerge, globalActive, viewList, historyPrices, countsBefore, learnedLimits, learnedPause, slotDelay, learnedRate, MIN_BLOCKS, scanOrder } = WMQ;
+  const { norm, rarityCode, entryPrice, priceOf, mergePrices, maxMerge, globalActive, viewList, parseSession, findSupabase, tagNames, unionTags, siteQuery, historyPrices, countsBefore, learnedLimits, learnedPause, slotDelay, learnedRate, MIN_BLOCKS, scanOrder } = WMQ;
 
   const K = {
     prices: "wmq_prices",
@@ -41,6 +41,9 @@
   let collapsed = false;
   let tab = "vue";
   let listQuery = "";
+  let listTag = "";
+  let listRar = [];
+  const NO_TAG = "__none__";
   let scanning = false;
   let stopRequested = false;
   let progress = { text: "", pct: null };
@@ -181,14 +184,15 @@
     for (const it of data.collection) {
       const c = it?.card;
       if (!c?.id || !UUID_RE.test(c.id) || typeof c.wikipedia_title !== "string") continue;
-      const a = agg[c.id] || (agg[c.id] = { name: c.wikipedia_title, rarity: rarityCode(c.rarity), count: 0 });
+      const a = agg[c.id] || (agg[c.id] = { name: c.wikipedia_title, rarity: rarityCode(c.rarity), count: 0, tags: [] });
       a.count += Number(it.count) || 1;
+      a.tags = unionTags(a.tags, tagNames(it));
     }
     mergeIntoRaw(data.collection);
     let dirty = false;
     for (const [id, a] of Object.entries(agg)) {
       const cur = ids[id];
-      if (!cur || cur.name !== a.name || cur.rarity !== a.rarity || cur.count !== a.count) {
+      if (!cur || cur.name !== a.name || cur.rarity !== a.rarity || cur.count !== a.count || (cur.tags || []).join("|") !== a.tags.join("|")) {
         ids[id] = a;
         dirty = true;
       }
@@ -206,6 +210,7 @@
         handleSummary(m[1], e.data.data);
         return;
       }
+      if (ownCollectionUrl(url) && ownPage()) noteSiteQuery(url, e.data.data);
       if (ownCollectionUrl(url) && collectCollection(e.data.data)) {
         saveIds();
         schedule();
@@ -418,7 +423,7 @@
     }
   }
 
-  async function fetchCollectionPage(page, stats, abort, shouldStop) {
+  async function fetchCollectionPage(page, stats, abort, shouldStop, query = "sort=rarity") {
     let failures = 0;
     while (!shouldStop()) {
       await waitIfPaused();
@@ -428,7 +433,7 @@
       try {
         sentAt = await gate("pages");
         if (shouldStop()) return null;
-        res = await fetch(`/api/my-collection?sort=rarity&page=${page}&stats=${stats}`, { credentials: "same-origin", headers: { "x-wmq-bypass": "1" } });
+        res = await fetch(`/api/my-collection?${query}&page=${page}&stats=${stats}`, { credentials: "same-origin", headers: { "x-wmq-bypass": "1" } });
       } catch (_) {
         if (++failures >= 5) {
           abort("Erreur réseau répétée");
@@ -488,8 +493,10 @@
         if (!c?.id || !UUID_RE.test(c.id) || typeof c.wikipedia_title !== "string") continue;
         list.push(it);
         const n = Number(it.count) || 1;
-        if (found[c.id]) found[c.id].count += n;
-        else found[c.id] = { name: c.wikipedia_title, rarity: rarityCode(c.rarity), count: n };
+        if (found[c.id]) {
+          found[c.id].count += n;
+          found[c.id].tags = unionTags(found[c.id].tags, tagNames(it));
+        } else found[c.id] = { name: c.wikipedia_title, rarity: rarityCode(c.rarity), count: n, tags: unionTags([], tagNames(it)) };
       }
       return { found, list, total, pageSize, complete };
     };
@@ -896,8 +903,10 @@
       const key = `${info.name}|${info.rarity}`;
       const n = Number(info.count) || 1;
       const prev = rows.get(key);
-      if (prev) prev.count += n;
-      else rows.set(key, { name: info.name, rarity: info.rarity, price: p, count: n });
+      if (prev) {
+        prev.count += n;
+        prev.tags = unionTags(prev.tags, info.tags);
+      } else rows.set(key, { name: info.name, rarity: info.rarity, price: p, count: n, tags: unionTags([], info.tags) });
     }
     return [...rows.values()].sort((a, b) => (Number.isFinite(b.price) ? b.price : -1) - (Number.isFinite(a.price) ? a.price : -1));
   }
@@ -953,10 +962,10 @@
 
   function exportCsv() {
     const q = (s) => `"${String(s).replace(/"/g, '""')}"`;
-    const lines = [["Nom", "Rareté", "Quantité", "Prix moyen", "Valeur"].map(q).join(";")];
+    const lines = [["Nom", "Rareté", "Quantité", "Prix moyen", "Valeur", "Étiquettes"].map(q).join(";")];
     for (const r of ownedRanking(true)) {
       const p = Number.isFinite(r.price) ? r.price : "";
-      lines.push([q(r.name), q(r.rarity), r.count, p, p === "" ? "" : p * r.count].join(";"));
+      lines.push([q(r.name), q(r.rarity), r.count, p, p === "" ? "" : p * r.count, q(r.tags.join(", "))].join(";"));
     }
     const a = h("a", { href: URL.createObjectURL(new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv" })), download: `wiki-masters-collection-${today()}.csv` });
     a.click();
@@ -1011,7 +1020,7 @@
   }
 
   let root, panel, fab, valueEl, deltaEl, statusEl, meterEl, btnScan, btnAll, btnMissing, tabsEl, bodyEl, listEl;
-  const TABS = [["vue", "Vue"], ["top", "Top prix"], ["dup", "Doublons"], ["stats", "Stats"], ["opts", "Réglages"]];
+  const TABS = [["vue", "Vue"], ["top", "Top prix"], ["dup", "Doublons"], ["stats", "Stats"], ["tag", "Étiqueter"], ["opts", "Réglages"]];
 
   function setCollapsed(v) {
     collapsed = v;
@@ -1135,14 +1144,39 @@
     if (tab === "vue") return bodyEl.replaceChildren(...buildVue());
     if (tab === "stats") return bodyEl.replaceChildren(buildEstimate(getStats(true)));
     if (tab === "opts") return bodyEl.replaceChildren(...buildOpts());
+    if (tab === "tag") return bodyEl.replaceChildren(...buildTag());
     listEl = h("ol", { className: "wmq-list" });
     const search = h("input", {
       type: "search", className: "wmq-search", placeholder: "Filtrer par nom…", value: listQuery, "aria-label": "Filtrer par nom",
       on: { input: (e) => { listQuery = e.target.value; fillList(); } },
     });
-    bodyEl.replaceChildren(search, h("div", { className: "wmq-list-head" }), listEl);
+    const infos = Object.values(ids);
+    const allTags = unionTags([], infos.flatMap((i) => i.tags || []));
+    if (listTag && listTag !== NO_TAG && !allTags.includes(listTag)) listTag = "";
+    const tagSel = h("select", { className: "wmq-search", "aria-label": "Filtrer par étiquette", on: { change: (e) => { listTag = e.target.value; fillList(); } } },
+      h("option", { value: "", selected: !listTag }, "Toutes les étiquettes"),
+      h("option", { value: NO_TAG, selected: listTag === NO_TAG }, "Sans étiquette"),
+      ...allTags.map((t) => h("option", { value: t, selected: t === listTag }, t)));
+    const chips = h("div", { className: "wmq-chips" }, ...RARITIES.map((r) =>
+      h("button", {
+        className: `wmq-rar${listRar.includes(r) ? " on" : ""}`, "data-r": r, "aria-pressed": String(listRar.includes(r)),
+        on: { click: (e) => {
+          listRar = RARITIES.filter((x) => (x === r) !== listRar.includes(x));
+          e.currentTarget.classList.toggle("on", listRar.includes(r));
+          e.currentTarget.setAttribute("aria-pressed", String(listRar.includes(r)));
+          fillList();
+        } },
+      }, r)));
+    const noTags = infos.length && !infos.some((i) => Array.isArray(i.tags));
+    bodyEl.replaceChildren(search, tagSel, chips,
+      noTags && h("p", { className: "wmq-note warn" }, "Étiquettes pas encore chargées : clique sur « Relire les étiquettes » dans l'onglet Étiqueter."),
+      h("div", { className: "wmq-list-head" }), listEl);
     fillList();
   }
+
+  const listFiltered = () => !!listTag || listRar.length > 0;
+  const listFilter = (r) =>
+    (!listRar.length || listRar.includes(r.rarity)) && (!listTag || (listTag === NO_TAG ? !r.tags.length : r.tags.includes(listTag)));
 
   function buildVue() {
     const v = draft || view;
@@ -1182,7 +1216,7 @@
   function fillList() {
     if (!listEl) return;
     const dupMode = tab === "dup";
-    const all = ownedRanking(dupMode).filter((r) => !dupMode || r.count > 1);
+    const all = ownedRanking(dupMode).filter((r) => (!dupMode || r.count > 1) && listFilter(r));
     const q = norm(listQuery);
     const rows = q ? all.filter((r) => norm(r.name).includes(q)) : all;
     const head = listEl.previousSibling;
@@ -1190,11 +1224,11 @@
       const extras = all.reduce((t, r) => t + (r.count - 1), 0);
       const surplus = all.reduce((t, r) => t + (Number.isFinite(r.price) ? r.price * (r.count - 1) : 0), 0);
       head.textContent = `${fmt(all.length)} cartes en double · ${fmt(extras)} en trop · ≈ ${fmtC(surplus)}`;
-    } else head.textContent = `${fmt(all.length)} cartes avec prix sur ${fmt(Object.keys(ids).length)}`;
+    } else head.textContent = `${fmt(all.length)} cartes avec prix` + (listFiltered() ? " (filtrées)" : ` sur ${fmt(Object.keys(ids).length)}`);
     const keep = bodyEl.scrollTop;
     if (!rows.length) {
       listEl.replaceChildren(h("li", { className: "wmq-empty" },
-        q ? "Aucune carte ne correspond." : dupMode ? "Aucun doublon détecté. Clique sur « Tout rafraîchir » pour relire ta collection." : "Aucun prix pour l'instant : clique sur « Scanner les nouvelles »."));
+        q || listFiltered() ? "Aucune carte ne correspond." : dupMode ? "Aucun doublon détecté. Clique sur « Tout rafraîchir » pour relire ta collection." : "Aucun prix pour l'instant : clique sur « Scanner les nouvelles »."));
       return;
     }
     const MAX = 100;
@@ -1340,6 +1374,319 @@
     refreshUI();
   }
 
+  const TAG_CHUNK = 500;
+  const NEW_TAG = "__new__";
+  const PARAM_LABELS = { rarity: "Rareté", untagged: "Sans étiquette", sort: "Tri", tag_id: "Étiquette", q: "Recherche" };
+  let tagForm = { tagId: "", newName: "Poubelle", from: 1, to: 0, onlyUntagged: true, keepStarred: true, keepShiny: true };
+  let siteFilter = null;
+  let tagInfo = null;
+  let tagInfoLoading = false;
+  let sbConf = null;
+
+  function noteSiteQuery(url, data) {
+    const query = siteQuery(url);
+    const len = Array.isArray(data?.collection) ? data.collection.length : 0;
+    const size = Math.max(siteFilter?.query === query ? siteFilter.size : 0, len, 1);
+    const changed = siteFilter?.query !== query;
+    siteFilter = { query, size: len ? size : siteFilter?.size || 50 };
+    if (!changed) return;
+    tagInfo = null;
+    tagForm.from = 1;
+    tagForm.to = 0;
+    if (tab === "tag" && !collapsed && !scanning && !bodyEl?.contains(document.activeElement)) renderBody();
+  }
+
+  async function supabaseConf() {
+    if (sbConf) return sbConf;
+    const urls = new Set([...document.scripts].map((s) => s.src).filter(Boolean));
+    for (const e of performance.getEntriesByType("resource")) urls.add(e.name);
+    for (const u of urls) {
+      try {
+        const x = new URL(u);
+        if (!/\.js$/i.test(x.pathname) || !/(^|\.)wiki-masters\.com$/i.test(x.hostname)) continue;
+        const found = findSupabase(await (await fetch(u)).text());
+        if (found) return (sbConf = found);
+      } catch (_) {}
+    }
+    throw new Error("configuration Supabase introuvable dans les scripts du site");
+  }
+
+  function session() {
+    const s = parseSession(document.cookie);
+    if (!s?.access_token || !s.user?.id) throw new Error("session introuvable, recharge la page ou reconnecte-toi");
+    if (s.expires_at && s.expires_at * 1000 < Date.now() + 30000) throw new Error("session expirée, recharge la page puis relance");
+    return s;
+  }
+
+  async function sbFetch(path, init = {}) {
+    const { url, key } = await supabaseConf();
+    const s = session();
+    for (let attempt = 1; ; attempt++) {
+      const res = await fetch(`${url}/rest/v1/${path}`, {
+        ...init,
+        headers: { apikey: key, Authorization: `Bearer ${s.access_token}`, "Content-Type": "application/json", ...init.headers },
+      });
+      if ((res.status === 429 || res.status >= 500) && attempt < 4) {
+        await sleep(2000 * attempt);
+        continue;
+      }
+      return res;
+    }
+  }
+
+  async function httpError(res, what) {
+    if (res.status === 401) return new Error(`${what} : session expirée (HTTP 401), recharge la page puis relance`);
+    let msg = "";
+    try {
+      const j = await res.json();
+      msg = j.message || j.error || "";
+    } catch (_) {}
+    return new Error(`${what} impossible (HTTP ${res.status})${msg ? ` : ${msg}` : ""}`);
+  }
+
+  async function collectionStats(query) {
+    const res = await fetch(`/api/my-collection/stats?${query || "sort=rarity"}`, { credentials: "same-origin" });
+    if (!res.ok) throw await httpError(res, "Comptage");
+    return res.json();
+  }
+
+  async function loadTagInfo(force) {
+    const query = siteFilter?.query ?? null;
+    if (tagInfoLoading || (!force && tagInfo && tagInfo.query === query && Date.now() - tagInfo.ts < 60000)) return;
+    tagInfoLoading = true;
+    try {
+      const st = await collectionStats(query);
+      const tags = (Array.isArray(st?.tagOptions) ? st.tagOptions : []).slice().sort((a, b) => a.name.localeCompare(b.name, "fr"));
+      tagInfo = { ts: Date.now(), query, total: query == null ? null : Number(st?.total) || 0, tags };
+      if (!tagForm.tagId || (tagForm.tagId !== NEW_TAG && !tags.some((t) => t.id === tagForm.tagId))) {
+        tagForm.tagId = tags.find((t) => norm(t.name) === "poubelle")?.id || NEW_TAG;
+      }
+    } catch (e) {
+      tagInfo = { ts: Date.now(), query, total: null, tags: tagInfo?.tags || [], error: `Comptage impossible : ${e.message}` };
+    } finally {
+      tagInfoLoading = false;
+    }
+    if (tab === "tag" && !collapsed && !scanning && !bodyEl?.contains(document.activeElement)) renderBody();
+  }
+
+  function describeQuery(query, tags) {
+    const parts = [];
+    for (const [k, v] of new URLSearchParams(query)) {
+      if (k === "untagged") {
+        if (v === "1" || v === "true") parts.push("Sans étiquette");
+        continue;
+      }
+      const shown = k === "tag_id" ? tags.find((t) => t.id === v)?.name || "?" : k === "q" ? `« ${v} »` : v;
+      parts.push(`${PARAM_LABELS[k] || k} ${shown}`);
+    }
+    return parts.join(" · ") || "aucun filtre";
+  }
+
+  async function ensureTag(name, known, uid) {
+    const match = (list) => list.find((t) => (t.name || "").trim().toLowerCase() === name.toLowerCase());
+    const hit = match(known);
+    if (hit) return hit;
+    const res = await sbFetch("tags?select=*", {
+      method: "POST",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({ user_id: uid, name, color: "#6b7280" }),
+    });
+    if (res.ok) return (await res.json())[0];
+    if (res.status === 409) {
+      const again = await sbFetch(`tags?select=*&user_id=eq.${encodeURIComponent(uid)}`);
+      const t = again.ok && match(await again.json());
+      if (t) return t;
+    }
+    throw await httpError(res, "Création de l'étiquette");
+  }
+
+  async function insertLinks(rows) {
+    const res = await sbFetch("user_card_tags", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify(rows) });
+    if (res.ok) return rows.length;
+    if (res.status === 409 && rows.length > 1) {
+      const mid = rows.length >> 1;
+      return (await insertLinks(rows.slice(0, mid))) + (await insertLinks(rows.slice(mid)));
+    }
+    if (res.status === 409) return 0;
+    throw await httpError(res, "Étiquetage");
+  }
+
+  function chosenTag() {
+    if (tagForm.tagId && tagForm.tagId !== NEW_TAG) {
+      const t = tagInfo?.tags.find((x) => x.id === tagForm.tagId);
+      return t ? { name: t.name, existing: t } : null;
+    }
+    const name = tagForm.newName.trim();
+    return name && name.length <= 48 ? { name, existing: null } : null;
+  }
+
+  const tagOptionsOf = (st) => (Array.isArray(st?.tagOptions) ? st.tagOptions : tagInfo?.tags || []);
+
+  const pageCount = (total, size) => Math.max(0, Math.ceil((total || 0) / (size || 50)));
+
+  async function runTagging() {
+    if (scanning) return;
+    if (!siteFilter) return toast("Ouvre ta page Collection et règle les filtres du site d'abord.", true);
+    const choice = chosenTag();
+    if (!choice) return toast("Choisis une étiquette (nom de 1 à 48 caractères).", true);
+    const { query, size } = siteFilter;
+    scanning = true;
+    stopRequested = false;
+    refusals = 0;
+    pauseUntil = 0;
+    okStreak = 0;
+    refusalReason = "";
+    let reason = "";
+    const abort = (r) => {
+      reason = reason || r;
+    };
+    const shouldStop = () => stopRequested || !!reason;
+    let done = 0;
+    renderBody();
+    try {
+      const s = session();
+      await supabaseConf();
+      setProgress("Comptage des cartes du filtre…");
+      const st = await collectionStats(query);
+      const total = Number(st?.total) || 0;
+      const pages = pageCount(total, size);
+      if (!pages) return toast("Aucune carte avec ce filtre.", false);
+      const from = Math.min(Math.max(1, Math.floor(tagForm.from) || 1), pages);
+      const to = Math.min(Math.max(from, Math.floor(tagForm.to) || pages), pages);
+      const approx = Math.min(total - (from - 1) * size, (to - from + 1) * size);
+      const skips = [tagForm.onlyUntagged && "déjà étiquetées", tagForm.keepStarred && "favoris ★", tagForm.keepShiny && "shiny"].filter(Boolean);
+      const msg =
+        `Ajouter l'étiquette « ${choice.name} »${choice.existing ? "" : " (nouvelle)"} aux cartes des pages ${from} à ${to} sur ${pages} (≈ ${fmt(approx)} cartes) ?\n` +
+        `Filtre du site : ${describeQuery(query, tagOptionsOf(st))}` +
+        (skips.length ? `\nCartes ignorées : ${skips.join(", ")}.` : "");
+      if (!confirm(msg)) return;
+
+      const wanted = Array.from({ length: to - from + 1 }, (_, i) => from - 1 + i);
+      const results = new Map();
+      let next = 0;
+      const worker = async () => {
+        while (!shouldStop() && next < wanted.length) {
+          const p = wanted[next++];
+          const d = await fetchCollectionPage(p, 0, abort, shouldStop, query);
+          if (!d) return;
+          results.set(p, Array.isArray(d.collection) ? d.collection : []);
+          setProgress(`Lecture des pages ${from} à ${to}… ${fmt(results.size)}/${fmt(wanted.length)}`, results.size / wanted.length);
+          await sleep(PAGE_DELAY_MS);
+        }
+      };
+      await Promise.all(Array.from({ length: settings.gentle ? 2 : PAGE_CONCURRENCY }, worker));
+      if (shouldStop()) return toast(reason ? `Étiquetage annulé : ${reason}. Aucune carte modifiée.` : "Étiquetage arrêté. Aucune carte modifiée.", !!reason);
+
+      setProgress(`Étiquette « ${choice.name} »…`);
+      const tag = choice.existing || (await ensureTag(choice.name, tagOptionsOf(st), s.user.id));
+      const targets = new Map();
+      for (const it of [...results.values()].flat()) {
+        if (!it?.id) continue;
+        const has = Array.isArray(it.tags) ? it.tags : [];
+        if (tagForm.onlyUntagged && has.length) continue;
+        if (has.some((t) => t?.id === tag.id)) continue;
+        if (tagForm.keepStarred && it.starred) continue;
+        if (tagForm.keepShiny && it.is_shiny) continue;
+        targets.set(it.id, it);
+      }
+      if (!targets.size) return toast("Aucune carte à étiqueter sur ces pages après filtrage.", false);
+
+      const rows = [...targets.keys()].map((id) => ({ user_card_id: id, tag_id: tag.id }));
+      let i = 0;
+      for (; i < rows.length && !stopRequested; i += TAG_CHUNK) {
+        setProgress(`Étiquetage « ${tag.name} »… ${fmt(i)}/${fmt(rows.length)}`, i / rows.length);
+        done += await insertLinks(rows.slice(i, i + TAG_CHUNK));
+        await sleep(300);
+      }
+      const stopped = i < rows.length;
+      for (const { user_card_id } of rows.slice(0, Math.min(i, rows.length))) {
+        const cid = targets.get(user_card_id)?.card?.id;
+        if (cid && ids[cid]) ids[cid].tags = unionTags(ids[cid].tags, [tag.name]);
+      }
+      saveIds();
+      const tagged = new Set(rows.slice(0, Math.min(i, rows.length)).map((r) => r.user_card_id));
+      let rawDirty = false;
+      for (const it of raw.list) {
+        if (!tagged.has(it?.id)) continue;
+        it.tags = [...(Array.isArray(it.tags) ? it.tags : []), { id: tag.id, name: tag.name, color: tag.color }];
+        rawDirty = true;
+      }
+      if (rawDirty) chrome.storage.local.set({ [K.raw]: raw });
+      toast(`${fmt(done)} cartes étiquetées « ${tag.name} »${stopped ? ` sur ${fmt(rows.length)} (arrêté)` : ""}. Recharge la page pour les voir.`, false);
+    } catch (e) {
+      toast(`Étiquetage interrompu${done ? ` après ${fmt(done)} cartes` : ""} : ${e.message}`, true);
+    } finally {
+      closeBlock();
+      scanning = false;
+      stopRequested = false;
+      setProgress("");
+      tagInfo = null;
+      renderBody();
+    }
+  }
+
+  async function refreshTagsList() {
+    const ok = await scanAll("list");
+    toast(ok ? `Étiquettes à jour pour ${fmt(Object.keys(ids).length)} cartes (prix conservés).` : "Lecture de la liste incomplète : relance plus tard.", !ok);
+    if (tab === "tag") renderBody();
+  }
+
+  function buildTag() {
+    loadTagInfo(false);
+    const tags = tagInfo?.tags || [];
+    const out = [];
+    const busy = scanning;
+
+    if (!siteFilter) {
+      out.push(h("p", { className: "wmq-note warn" }, "Ouvre ta page Collection et règle les filtres du site (rareté, « Sans étiquette », tri…). L'extension étiquettera les pages de ce filtre."));
+    } else {
+      const pages = tagInfo?.query === siteFilter.query ? pageCount(tagInfo.total, siteFilter.size) : null;
+      const desc = describeQuery(siteFilter.query, tags);
+      out.push(field("Filtre du site", h("p", { className: "wmq-note" },
+        desc + (pages != null ? ` — ${fmt(tagInfo.total)} cartes, ${fmt(pages)} pages` : " — comptage…"))));
+      if (globalActive(view)) out.push(h("p", { className: "wmq-note warn" }, "La vue globale de l'extension est active : les pages affichées peuvent différer. Reviens à l'ordre du site dans l'onglet Vue."));
+
+      const select = h("select", { className: "wmq-search", disabled: busy, "aria-label": "Étiquette", on: { change: (e) => { tagForm.tagId = e.target.value; renderBody(); } } },
+        ...tags.map((t) => h("option", { value: t.id, selected: t.id === tagForm.tagId }, `${t.name}${Number.isFinite(t.cardCount) ? ` (${fmt(t.cardCount)})` : ""}`)),
+        h("option", { value: NEW_TAG, selected: tagForm.tagId === NEW_TAG }, "+ Nouvelle étiquette…"));
+      const tagField = [select];
+      if (tagForm.tagId === NEW_TAG) {
+        tagField.push(h("input", {
+          type: "text", className: "wmq-search", value: tagForm.newName, maxLength: 48, placeholder: "Nom de la nouvelle étiquette", disabled: busy, "aria-label": "Nom de la nouvelle étiquette",
+          on: { input: (e) => { tagForm.newName = e.target.value; } },
+        }));
+      }
+      out.push(field("Étiquette", ...tagField));
+
+      const num = (key, placeholder, label) => h("input", {
+        type: "number", min: "1", step: "1", className: "wmq-num", value: tagForm[key] || "", placeholder, disabled: busy, "aria-label": label,
+        on: { input: (e) => { tagForm[key] = Math.max(0, Math.floor(Number(e.target.value)) || 0); } },
+      });
+      out.push(field("Pages (numéros du site)",
+        h("div", { className: "wmq-range" },
+          h("span", null, "De"), num("from", "1", "Première page"),
+          h("span", null, "à"), num("to", pages ? String(pages) : "fin", "Dernière page"),
+          pages != null && h("span", { className: "wmq-note" }, `sur ${fmt(pages)}`))));
+
+      const opt = (key, label, hint) =>
+        h("label", { className: "wmq-toggle", title: hint || "" },
+          h("input", { type: "checkbox", checked: tagForm[key], disabled: busy, on: { change: (e) => { tagForm[key] = e.target.checked; } } }),
+          h("span", null, label));
+      out.push(
+        opt("onlyUntagged", "Seulement les cartes sans étiquette"),
+        opt("keepStarred", "Ignorer les favoris ★"),
+        opt("keepShiny", "Ignorer les shiny", "Version brillante d'une carte, quelle que soit sa rareté"));
+
+      out.push(h("div", { className: "wmq-apply" },
+        h("button", { className: "wmq-btn primary", disabled: busy || !chosenTag(), on: { click: runTagging } }, busy ? "En cours…" : "Étiqueter ces pages"),
+        h("button", { className: "wmq-btn", disabled: busy || tagInfoLoading, title: "Recompter les cartes du filtre", on: { click: () => { tagInfo = null; loadTagInfo(true); renderBody(); } } }, "Recompter"),
+        h("button", { className: "wmq-btn", disabled: busy, title: "Relit seulement la liste de tes cartes (1 requête par page de 50), sans toucher aux prix", on: { click: refreshTagsList } }, "Relire les étiquettes")));
+      out.push(h("p", { className: "wmq-note" }, "Avec « Sans étiquette » actif sur le site, les cartes étiquetées sortent du filtre : les pages suivantes remontent. Relancer « 1 à 20 » prendra donc les 20 pages d'après."));
+    }
+    if (tagInfo?.error) out.push(h("p", { className: "wmq-note warn" }, tagInfo.error));
+    return out;
+  }
+
   function toast(text, isError) {
     const t = h("div", { className: "wmq-toast" + (isError ? " err" : ""), role: isError ? "alert" : "status", title: "Cliquer pour fermer" }, text);
     t.addEventListener("click", () => t.remove());
@@ -1428,7 +1775,7 @@
       if (ch[K.collapsed]) collapsed = !!ch[K.collapsed].newValue;
       if (ch[K.view] || ch[K.settings] || ch[K.collapsed]) {
         updateUI();
-        if (tab !== "opts") renderBody();
+        if (tab !== "opts" && tab !== "tag") renderBody();
       }
       if (ch[K.prices] || ch[K.ids] || ch[K.settings]) scheduleUI();
     });

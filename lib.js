@@ -72,7 +72,75 @@ const WMQ = (() => {
     return out;
   }
 
-  return { norm, rarityCode, entryPrice, priceOf, mergePrices, maxMerge, globalActive, viewList, historyPrices };
+  const RATE_WINDOWS = [10000, 60000, 300000, 900000];
+  const SAFETY = 0.8;
+  const MIN_BLOCKS = 3;
+
+  function countsBefore(stamps, now, activeMs = Infinity) {
+    const out = {};
+    for (const w of RATE_WINDOWS) {
+      if (w > Math.max(activeMs, RATE_WINDOWS[0])) continue;
+      out[w] = stamps.filter((t) => t > now - w && t <= now).length;
+    }
+    return out;
+  }
+
+  const median = (xs) => {
+    const v = xs.filter(Number.isFinite).sort((a, b) => a - b);
+    if (!v.length) return NaN;
+    const m = v.length >> 1;
+    return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+  };
+
+  function learnedLimits(blocks, min = MIN_BLOCKS) {
+    const withCounts = (blocks || []).filter((b) => b && b.counts);
+    if (withCounts.length < min) return null;
+    const out = {};
+    for (const w of RATE_WINDOWS) {
+      const obs = withCounts
+        .filter((b) => b.active != null || w <= 60000)
+        .map((b) => Number(b.counts[w]))
+        .filter((n) => n > 0);
+      if (obs.length >= min) out[w] = Math.max(1, Math.floor(median(obs) * SAFETY));
+    }
+    return Object.keys(out).length ? out : null;
+  }
+
+  function learnedPause(blocks, min = MIN_BLOCKS) {
+    const ds = (blocks || []).map((b) => Number(b?.duration || b?.minDuration)).filter((d) => d > 0);
+    if (ds.length < min) return 0;
+    const m = median(ds);
+    return Number.isFinite(m) ? Math.round(m) : 0;
+  }
+
+  function slotDelay(stamps, now, limits) {
+    if (!limits) return 0;
+    let wait = 0;
+    for (const [w, lim] of Object.entries(limits)) {
+      const inWin = stamps.filter((t) => t > now - w).sort((a, b) => a - b);
+      if (inWin.length >= lim) wait = Math.max(wait, inWin[inWin.length - lim] + Number(w) - now + 1);
+    }
+    return Math.max(0, wait);
+  }
+
+  function learnedRate(limits) {
+    if (!limits) return null;
+    const r = Math.min(...Object.entries(limits).map(([w, lim]) => (lim / Number(w)) * 1000));
+    return Number.isFinite(r) && r > 0 ? r : null;
+  }
+
+  function scanOrder(queue, checked, shown, now) {
+    const rank = ([id, info]) => {
+      const pos = shown.get(norm(info.name));
+      return pos === undefined || now - (checked[id] || 0) < 86400000 ? Infinity : pos;
+    };
+    return queue
+      .map((item) => ({ item, pos: rank(item), ck: checked[item[0]] || 0 }))
+      .sort((a, b) => (a.pos === b.pos ? a.ck - b.ck : a.pos - b.pos))
+      .map((x) => x.item);
+  }
+
+  return { norm, rarityCode, entryPrice, priceOf, mergePrices, maxMerge, globalActive, viewList, historyPrices, RATE_WINDOWS, countsBefore, learnedLimits, learnedPause, slotDelay, learnedRate, MIN_BLOCKS, scanOrder };
 })();
 
 if (typeof module !== "undefined") module.exports = WMQ;

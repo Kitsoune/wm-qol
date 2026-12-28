@@ -1,5 +1,5 @@
 (() => {
-  const { norm, rarityCode, entryPrice, priceOf, mergePrices, maxMerge, globalActive, viewList, historyPrices } = WMQ;
+  const { norm, rarityCode, entryPrice, priceOf, mergePrices, maxMerge, globalActive, viewList, historyPrices, countsBefore, learnedLimits, learnedPause, slotDelay, learnedRate, MIN_BLOCKS, scanOrder } = WMQ;
 
   const K = {
     prices: "wmq_prices",
@@ -11,6 +11,7 @@
     settings: "wmq_settings",
     hist: "wmq_hist",
     collapsed: "wmq_collapsed",
+    limits: "wmq_limits",
   };
   const VIEW_FLAG = "wmq_view";
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -35,7 +36,7 @@
   let view = { sort: "off", scope: "all", rar: [], dup: false };
   let draft = null;
   let viewNote = "";
-  let settings = { badges: true, dupBadges: true, compact: false, gentle: false, left: false, highlight: 0 };
+  let settings = { badges: true, dupBadges: true, compact: false, gentle: false, left: false, highlight: 0, scanCap: 0 };
   let hist = {};
   let collapsed = false;
   let tab = "vue";
@@ -311,8 +312,90 @@
   let okStreak = 0;
   let refusalReason = "";
 
-  async function onRefusal(res) {
+  const MAX_BLOCKS = 20;
+  const KIND_LABELS = { pages: "Pages de collection", prices: "Prix du marché" };
+  let limitsData = { blocks: [] };
+  let pauseKind = "prices";
+  const lanes = {
+    pages: { stamps: [], since: 0, chain: Promise.resolve(), blockStart: 0, blockCounts: null, blockActive: 0 },
+    prices: { stamps: [], since: 0, chain: Promise.resolve(), blockStart: 0, blockCounts: null, blockActive: 0 },
+  };
+
+  const blocksOf = (kind) => (limitsData.blocks || []).filter((b) => b?.kind === kind);
+  const curLimits = (kind) => learnedLimits(blocksOf(kind));
+  const fmtDur = (sec) => {
+    sec = Math.max(0, Math.round(sec));
+    if (sec < 90) return `${sec} s`;
+    if (sec < 5400) return `${Math.round(sec / 60)} min`;
+    const min = Math.round(sec / 60);
+    const hh = Math.floor(min / 60);
+    const mm = min % 60;
+    return mm ? `${hh} h ${String(mm).padStart(2, "0")}` : `${hh} h`;
+  };
+
+  function gate(kind) {
+    const L = lanes[kind];
+    const p = L.chain.then(async () => {
+      for (;;) {
+        const now = Date.now();
+        L.stamps = L.stamps.filter((t) => t > now - 900000);
+        const d = slotDelay(L.stamps, now, curLimits(kind));
+        if (!d || stopRequested) break;
+        if (d > 3000) setProgress(`Rythme appris (${KIND_LABELS[kind].toLowerCase()}) : attente ${fmtDur(d / 1000)} pour rester sous la limite du serveur…`, progress.pct);
+        await sleep(Math.min(d, 1000));
+      }
+      const t = Date.now();
+      const lastStamp = L.stamps[L.stamps.length - 1] || 0;
+      if (!L.since || t - lastStamp > 60000) L.since = t;
+      L.stamps.push(t);
+      return t;
+    });
+    L.chain = p.catch(() => {});
+    return p;
+  }
+
+  function saveBlock(b) {
+    chrome.storage.local.get(K.limits, (r) => {
+      const cur = r[K.limits]?.blocks || [];
+      limitsData = { blocks: [...cur, b].slice(-MAX_BLOCKS) };
+      chrome.storage.local.set({ [K.limits]: limitsData });
+    });
+  }
+
+  function noteBlocked(kind) {
+    const L = lanes[kind];
+    if (L.blockStart) return;
+    L.blockStart = Date.now();
+    L.blockActive = L.since ? L.blockStart - L.since : 0;
+    L.blockCounts = countsBefore(L.stamps, L.blockStart, L.blockActive);
+  }
+
+  function noteOk(kind, sentAt) {
+    const L = lanes[kind];
+    if (!L.blockStart || !(sentAt > L.blockStart)) return;
+    saveBlock({ kind, at: L.blockStart, active: L.blockActive, counts: L.blockCounts, duration: Date.now() - L.blockStart });
+    L.blockStart = 0;
+    L.blockCounts = null;
+  }
+
+  function closeBlock() {
+    for (const [kind, L] of Object.entries(lanes)) {
+      if (!L.blockStart) continue;
+      saveBlock({ kind, at: L.blockStart, active: L.blockActive, counts: L.blockCounts, duration: null, minDuration: Date.now() - L.blockStart });
+      L.blockStart = 0;
+      L.blockCounts = null;
+    }
+  }
+
+  function scanEstimate(kind, n) {
+    const rate = learnedRate(curLimits(kind));
+    return rate ? fmtDur(n / rate) : null;
+  }
+
+  async function onRefusal(res, kind) {
     okStreak = 0;
+    noteBlocked(kind);
+    pauseKind = kind;
     if (Date.now() < pauseUntil) return true;
     let snippet = "";
     try {
@@ -322,13 +405,15 @@
       refusalReason = `Le serveur refuse les requêtes (HTTP ${res.status})${snippet ? ` : « ${snippet} »` : ""}`;
       return false;
     }
-    pauseUntil = Date.now() + COOLDOWN_MS;
+    const learned = learnedPause(blocksOf(kind));
+    pauseUntil = Date.now() + Math.max(COOLDOWN_MS, learned - (Date.now() - lanes[kind].blockStart));
     return true;
   }
 
   async function waitIfPaused() {
     while (Date.now() < pauseUntil && !stopRequested) {
-      setProgress(`Pause ${Math.ceil((pauseUntil - Date.now()) / 1000)} s : le serveur refuse (essai ${refusals}/${MAX_REFUSALS})…`, progress.pct);
+      const lp = learnedPause(blocksOf(pauseKind));
+      setProgress(`Pause ${fmtDur((pauseUntil - Date.now()) / 1000)} : le serveur refuse les ${pauseKind === "pages" ? "pages" : "prix"} (essai ${refusals}/${MAX_REFUSALS}${lp ? `, blocage habituel ≈ ${fmtDur(lp / 1000)}` : ""})…`, progress.pct);
       await sleep(1000);
     }
   }
@@ -339,7 +424,10 @@
       await waitIfPaused();
       if (shouldStop()) return null;
       let res;
+      let sentAt = 0;
       try {
+        sentAt = await gate("pages");
+        if (shouldStop()) return null;
         res = await fetch(`/api/my-collection?sort=rarity&page=${page}&stats=${stats}`, { credentials: "same-origin", headers: { "x-wmq-bypass": "1" } });
       } catch (_) {
         if (++failures >= 5) {
@@ -349,9 +437,9 @@
         await sleep(2000);
         continue;
       }
-      if (res.status === 429 || res.status >= 500) {
+      if (res.status >= 500) {
         if (++failures >= 5) {
-          abort(res.status === 429 ? "Trop de requêtes (HTTP 429) en lisant la collection" : `Erreur serveur (HTTP ${res.status}) en lisant la collection`);
+          abort(`Erreur serveur (HTTP ${res.status}) en lisant la collection`);
           return null;
         }
         await sleep(3000 * failures);
@@ -361,8 +449,8 @@
         abort("Session expirée (HTTP 401) : reconnecte-toi");
         return null;
       }
-      if (res.status === 403) {
-        if (!(await onRefusal(res))) {
+      if (res.status === 403 || res.status === 429) {
+        if (!(await onRefusal(res, "pages"))) {
           abort(refusalReason);
           return null;
         }
@@ -372,6 +460,7 @@
         abort(`Lecture de la collection impossible (HTTP ${res.status})`);
         return null;
       }
+      noteOk("pages", sentAt);
       try {
         return await res.json();
       } catch (_) {
@@ -469,6 +558,22 @@
     return build(false);
   }
 
+  function shownNames() {
+    const shown = new Map();
+    if (!ownPage()) return shown;
+    const owned = countMap();
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = walker.nextNode())) {
+      const el = n.parentElement;
+      const key = norm(n.nodeValue);
+      if (!el || shown.has(key) || !(key in owned)) continue;
+      if (el.closest("#wmq-root, #wmq-stats, .wmq-badge, .wmq-toast") || inModal(el)) continue;
+      shown.set(key, shown.size);
+    }
+    return shown;
+  }
+
   async function scanAll(mode) {
     if (scanning) return false;
     scanning = true;
@@ -488,7 +593,7 @@
     setProgress("Démarrage…");
 
     let complete = true;
-    const reuse = mode === "new" && raw.list.length && !missingFromList().length && Date.now() - idsFullTs < IDS_REUSE_MS && Object.keys(ids).length > 0;
+    const reuse = (mode === "new" || mode === "missing") && raw.list.length && !missingFromList().length && Date.now() - idsFullTs < IDS_REUSE_MS && Object.keys(ids).length > 0;
     if (!reuse) {
       const r = await loadAllPages(abort, () => stopRequested || aborted);
       complete = r.complete;
@@ -506,6 +611,7 @@
     }
 
     if (mode === "list") {
+      closeBlock();
       scanning = false;
       const ok = complete && !aborted && !stopRequested;
       if (aborted) toast(`Lecture de la collection arrêtée : ${abortReason}.`, true);
@@ -514,15 +620,19 @@
       return ok;
     }
 
-    const queue = Object.entries(ids).filter(([id, info]) => {
+    const candidates = Object.entries(ids).filter(([id, info]) => {
       const c = prices[norm(info.name)];
       const has = c && (info.rarity ? c.byRarity[info.rarity] != null : Object.keys(c.byRarity).length);
       const ck = checked[id] || 0;
       if (mode === "new") return !has && !ck;
+      if (mode === "missing") return !has && (!ck || Date.now() - ck >= FRESH_MS);
       const last = Math.max(ck, has ? c.ts : 0);
       return !last || Date.now() - last >= FRESH_MS;
     });
-    queue.sort(([idA], [idB]) => (checked[idA] || 0) - (checked[idB] || 0));
+    const queue = scanOrder(candidates, checked, shownNames(), Date.now());
+    const cap = Math.floor(settings.scanCap) || 0;
+    const capped = mode !== "all" && cap > 0 && queue.length > cap ? queue.length - cap : 0;
+    if (capped) queue.length = cap;
     const total = queue.length;
     const t0 = Date.now();
     let idx = 0;
@@ -545,11 +655,16 @@
         const item = queue[idx++];
         const [id] = item;
         try {
+          const sentAt = await gate("prices");
+          if (stopRequested || aborted) {
+            queue.push(item);
+            break;
+          }
           const res = await fetch(`/api/marketplace/cards/${id}/price-history`, { credentials: "same-origin" });
-          if (res.status === 429 || res.status >= 500) {
+          if (res.status >= 500) {
             failures++;
             if (failures >= 6) {
-              abort(res.status === 429 ? "Trop de requêtes (HTTP 429), le serveur demande de ralentir" : `Erreur serveur (HTTP ${res.status})`);
+              abort(`Erreur serveur (HTTP ${res.status})`);
               break;
             }
             queue.push(item);
@@ -560,8 +675,8 @@
             abort("Session expirée (HTTP 401) : reconnecte-toi");
             break;
           }
-          if (res.status === 403) {
-            if (!(await onRefusal(res))) {
+          if (res.status === 403 || res.status === 429) {
+            if (!(await onRefusal(res, "prices"))) {
               abort(refusalReason);
               break;
             }
@@ -571,6 +686,7 @@
             continue;
           }
           if (res.ok || res.status === 404) {
+            noteOk("prices", sentAt);
             let r = false;
             if (res.ok) {
               try {
@@ -598,15 +714,19 @@
         done++;
         if (!aborted) {
           const n = Math.min(done, total);
-          const left = Math.round(((Date.now() - t0) / n) * (total - n) / 1000);
-          const eta = left >= 90 ? `${Math.round(left / 60)} min` : `${left} s`;
+          const rate = learnedRate(curLimits("prices"));
+          const left = Math.max(((Date.now() - t0) / n) * (total - n), rate ? ((total - n) / rate) * 1000 : 0) / 1000;
+          const eta = fmtDur(left);
           setProgress(`Prix ${n}/${total}${n < total ? ` · reste ≈ ${eta}` : ""}`, n / total);
         }
         await sleep(delay);
       }
     };
 
+    const est = total ? scanEstimate("prices", total) : null;
+    if (est) setProgress(`Prix 0/${total} · durée estimée ≈ ${est} (rythme appris)`, 0);
     if (!aborted && !stopRequested) await Promise.all(Array.from({ length: 4 }, (_, i) => worker(i)));
+    closeBlock();
     flushPrices();
     flushChecked();
     scanning = false;
@@ -625,6 +745,7 @@
         setProgress(`Terminé : ${nCards} cartes, ${skipped} sans prix`);
         toast(`${nCards} cartes analysées. ${skipped} sans prix de marché (probablement jamais vendues).`, false);
       } else setProgress(total ? `Prix à jour ✓ (${total} relevés)` : "Rien de nouveau : tous les prix sont déjà connus ✓");
+      if (capped) toast(`Limite de ${fmt(cap)} cartes atteinte : ${fmt(capped)} restent à faire. Relance « Prix manquants » plus tard.`, false);
     }
     refreshUI();
     return complete;
@@ -889,7 +1010,7 @@
       "Clique pour voir le détail.";
   }
 
-  let root, panel, fab, valueEl, deltaEl, statusEl, meterEl, btnScan, btnAll, tabsEl, bodyEl, listEl;
+  let root, panel, fab, valueEl, deltaEl, statusEl, meterEl, btnScan, btnAll, btnMissing, tabsEl, bodyEl, listEl;
   const TABS = [["vue", "Vue"], ["top", "Top prix"], ["dup", "Doublons"], ["stats", "Stats"], ["opts", "Réglages"]];
 
   function setCollapsed(v) {
@@ -924,6 +1045,11 @@
       title: "Relève le prix des cartes jamais vérifiées (Alt+Maj+S)",
       on: { click: toggleScan },
     });
+    btnMissing = h("button", {
+      className: "wmq-btn",
+      title: "Redemande le prix des cartes qui n'en ont pas, celles de la page affichée en premier",
+      on: { click: () => scanAll("missing") },
+    }, "Prix manquants");
     btnAll = h("button", {
       className: "wmq-btn",
       title: "Relit ta collection et redemande les prix de plus de 10 min",
@@ -941,7 +1067,7 @@
           h("div", null, valueEl, deltaEl)),
         h("button", { className: "wmq-x", title: "Replier (Alt+Maj+Q)", "aria-label": "Replier", on: { click: () => setCollapsed(true) } }, "✕")),
       statusEl, meterEl,
-      h("div", { className: "wmq-actions" }, btnScan, btnAll),
+      h("div", { className: "wmq-actions" }, btnScan, btnMissing, btnAll),
       tabsEl, bodyEl);
     root = h("div", { id: "wmq-root" }, panel, fab);
     document.body.appendChild(root);
@@ -985,6 +1111,11 @@
     btnScan.textContent = scanning ? "Arrêter" : "Scanner les nouvelles";
     btnScan.classList.toggle("stop", scanning);
     btnAll.disabled = scanning;
+    btnMissing.disabled = scanning;
+    if (!scanning) {
+      const missing = Math.max(0, st.unique - st.pricedUnique);
+      btnMissing.textContent = missing ? `Prix manquants (${fmtC(missing)})` : "Prix manquants";
+    }
     for (const b of tabsEl.children) {
       const on = b.dataset.tab === tab;
       b.classList.toggle("on", on);
@@ -1140,6 +1271,12 @@
       toggle("dupBadges", "Badge ×N sur les doublons"),
       toggle("compact", "Prix abrégés (12 k au lieu de 12 000)"),
       toggle("gentle", "Scan doux", "Deux fois moins de requêtes en parallèle : plus lent, moins de refus du serveur"),
+      h("label", { className: "wmq-toggle", title: "Nombre maximum de prix demandés par « Scanner les nouvelles » ou « Prix manquants ». Vide = pas de limite." },
+        h("span", null, "Cartes max par scan"),
+        h("input", {
+          type: "number", min: "0", step: "100", className: "wmq-num", value: settings.scanCap || "", placeholder: "illimité", "aria-label": "Nombre maximum de cartes par scan",
+          on: { change: (e) => { settings.scanCap = Math.max(0, Math.floor(Number(e.target.value)) || 0); saveSettings(); } },
+        })),
       toggle("left", "Panneau à gauche"),
       h("label", { className: "wmq-toggle" },
         h("span", null, "Surligner les cartes à partir de"),
@@ -1147,11 +1284,50 @@
           type: "number", min: "0", step: "100", className: "wmq-num", value: settings.highlight || "", placeholder: "prix", "aria-label": "Prix à partir duquel surligner une carte",
           on: { change: (e) => { settings.highlight = Math.max(0, Number(e.target.value) || 0); saveSettings(); refreshUI(); } },
         })),
+      buildLimits(),
       h("div", { className: "wmq-apply" },
         h("button", { className: "wmq-btn", title: "Toutes tes cartes avec quantité, prix et valeur", on: { click: exportCsv } }, "Exporter en CSV"),
         h("button", { className: "wmq-btn danger", title: "Efface les prix mémorisés", on: { click: clearPrices } }, "Effacer les prix")),
       h("p", { className: "wmq-note" }, "Raccourcis : Alt+Maj+S lance ou arrête le scan · Alt+Maj+Q ouvre ou replie ce panneau."),
     ];
+  }
+
+  function buildLimits() {
+    const kids = [h("small", null, "Limites du serveur (apprises)")];
+    const all = limitsData.blocks || [];
+    for (const kind of ["pages", "prices"]) {
+      const blocks = blocksOf(kind);
+      const lim = curLimits(kind);
+      const rate = learnedRate(lim);
+      const pause = learnedPause(blocks);
+      let text;
+      if (!blocks.length) text = "aucun blocage rencontré pour l'instant.";
+      else if (!rate) text = `${blocks.length} blocage${blocks.length > 1 ? "s" : ""} observé${blocks.length > 1 ? "s" : ""} sur ${MIN_BLOCKS} nécessaires avant d'appliquer un rythme (un seul blocage peut venir de ta navigation sur le site).`;
+      else {
+        const last = blocks[blocks.length - 1];
+        text =
+          `${blocks.length} blocage${blocks.length > 1 ? "s" : ""} (dernier le ${new Date(last.at).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" })}). ` +
+          `Rythme gardé ≈ ${fmt(Math.round(rate * 60))} requêtes/min` +
+          (lim[60000] ? ` (max ${fmt(lim[60000])}/min, ${fmt(lim[900000] || 0)}/15 min)` : "") + "." +
+          (pause ? ` Blocage ≈ ${fmtDur(pause / 1000)}.` : "") +
+          (kind === "prices" ? ` 1 000 cartes ≈ ${scanEstimate("prices", 1000)}.` : ` 500 pages ≈ ${scanEstimate("pages", 500)}.`);
+      }
+      kids.push(h("p", { className: "wmq-note" }, h("b", null, `${KIND_LABELS[kind]} : `), text));
+    }
+    if (!all.some((b) => b?.kind)) {
+      kids.push(h("p", { className: "wmq-note" }, `À chaque refus du serveur, l'extension note combien de requêtes ont été faites juste avant et combien de temps dure le blocage, séparément pour les pages et pour les prix. Après ${MIN_BLOCKS} blocages, elle se cale sur la valeur médiane et ralentit d'elle-même sous cette limite.`));
+    } else {
+      kids.push(h("div", { className: "wmq-apply" },
+        h("button", { className: "wmq-btn", title: "Efface les limites apprises : l'extension repartira à pleine vitesse", disabled: scanning, on: { click: forgetLimits } }, "Oublier les limites")));
+    }
+    return h("div", { className: "wmq-field" }, ...kids);
+  }
+
+  function forgetLimits() {
+    if (scanning || !confirm("Oublier les limites apprises ? Le prochain scan repartira à pleine vitesse jusqu'au prochain blocage.")) return;
+    limitsData = { blocks: [] };
+    chrome.storage.local.remove(K.limits);
+    renderBody();
   }
 
   function clearPrices() {
@@ -1211,6 +1387,7 @@
     idsFullTs = r[K.idsTs] || 0;
     ids = r[K.ids] || {};
     hist = r[K.hist] || {};
+    limitsData = r[K.limits]?.blocks ? r[K.limits] : { blocks: [] };
     if (r[K.raw]?.list) raw = r[K.raw];
     view = { ...view, ...r[K.view] };
     settings = { ...settings, ...r[K.settings] };
@@ -1245,6 +1422,7 @@
       if (ch[K.idsTs]) idsFullTs = ch[K.idsTs].newValue || 0;
       if (ch[K.raw]?.newValue) raw = ch[K.raw].newValue;
       if (ch[K.hist]?.newValue) hist = ch[K.hist].newValue;
+      if (ch[K.limits]) limitsData = ch[K.limits].newValue?.blocks ? ch[K.limits].newValue : { blocks: [] };
       if (ch[K.view]?.newValue) view = ch[K.view].newValue;
       if (ch[K.settings]?.newValue) settings = ch[K.settings].newValue;
       if (ch[K.collapsed]) collapsed = !!ch[K.collapsed].newValue;

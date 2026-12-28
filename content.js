@@ -1,5 +1,5 @@
 (() => {
-  const { norm, rarityCode, entryPrice, priceOf, mergePrices, maxMerge, globalActive, viewList } = WMQ;
+  const { norm, rarityCode, entryPrice, priceOf, mergePrices, maxMerge, globalActive, viewList, historyPrices } = WMQ;
 
   const K = {
     prices: "wmq_prices",
@@ -140,16 +140,13 @@
     scheduleUI();
   }
 
-  function handleSummary(node) {
-    if (!node || typeof node !== "object" || !node.summary || !node.wikipedia_title) return false;
-    let got = false;
-    for (const [code, v] of Object.entries(node.summary)) {
-      if (v && typeof v.average === "number") {
-        setPrice(node.wikipedia_title, code.toUpperCase(), Math.round(v.average));
-        got = true;
-      }
-    }
-    return got ? "price" : "empty";
+  function handleSummary(cardId, node) {
+    const info = ids[cardId] || ids[String(cardId).toLowerCase()];
+    const found = historyPrices(node);
+    if (!info || !found) return false;
+    const codes = Object.keys(found);
+    for (const code of codes) setPrice(info.name, code, found[code]);
+    return codes.length ? "price" : "empty";
   }
 
   const missingFromList = () => {
@@ -203,9 +200,9 @@
     try {
       if (e.data.type === "view-req") return answerView(e.data);
       const url = String(e.data.url || "");
-      const m = /cards\/([0-9a-f-]{36})\/sales/i.exec(url);
+      const m = /cards\/([0-9a-f-]{36})\/price-history/i.exec(url);
       if (m) {
-        if (ids[m[1].toLowerCase()] || ids[m[1]]) handleSummary(e.data.data);
+        handleSummary(m[1], e.data.data);
         return;
       }
       if (ownCollectionUrl(url) && collectCollection(e.data.data)) {
@@ -220,17 +217,17 @@
     let owned = null;
     for (const el of document.querySelectorAll("div, section, aside")) {
       const t = el.innerText;
-      if (!t || t.length > 400 || !/MOYENNE/i.test(t) || !/MARCH[ÉE]\s*·/i.test(t)) continue;
-      if ([...el.children].some((c) => /MOYENNE/i.test(c.innerText || "") && /MARCH[ÉE]\s*·/i.test(c.innerText || ""))) continue;
+      if (!t || t.length > 400 || !/MOYEN/i.test(t) || !/MARCH[ÉE]\s*·/i.test(t)) continue;
+      if ([...el.children].some((c) => /MOYEN/i.test(c.innerText || "") && /MARCH[ÉE]\s*·/i.test(c.innerText || ""))) continue;
       const lines = t.split("\n").map((l) => l.trim()).filter(Boolean);
       const iM = lines.findIndex((l) => /^MARCH[ÉE]\s*·/i.test(l));
       const iA = lines.findIndex((l) => /^MOYENNE$/i.test(l));
-      if (iM < 1 || iA < 0) continue;
+      if (iM < 1) continue;
       const name = lines[iM - 1];
       owned = owned || nameRarityMap();
       if (!(norm(name) in owned)) continue;
       const code = owned[norm(name)] || firstLetter(lines[iM].split("·")[1]);
-      const avg = lines.slice(iA + 1).map(toNum).find(Number.isFinite);
+      const avg = lines.slice((iA >= 0 ? iA : iM) + 1).map(toNum).find(Number.isFinite);
       if (Number.isFinite(avg)) setPrice(name, code, avg);
     }
   }
@@ -548,7 +545,7 @@
         const item = queue[idx++];
         const [id] = item;
         try {
-          const res = await fetch(`/api/marketplace/cards/${id}/sales?scope=summary`, { credentials: "same-origin" });
+          const res = await fetch(`/api/marketplace/cards/${id}/price-history`, { credentials: "same-origin" });
           if (res.status === 429 || res.status >= 500) {
             failures++;
             if (failures >= 6) {
@@ -577,7 +574,7 @@
             let r = false;
             if (res.ok) {
               try {
-                r = handleSummary(await res.json());
+                r = handleSummary(id, await res.json());
               } catch (_) {}
             }
             checked[id] = Date.now();

@@ -3,7 +3,7 @@
   window.__wmQolHooked = true;
 
   const COLLECTION_RE = /\/api\/my-collection(?:[?#]|$)/i;
-  const SALES_RE = /\/api\/marketplace\/cards\/[0-9a-f-]{36}\/sales/i;
+  const SALES_RE = /\/api\/marketplace\/cards\/[0-9a-f-]{36}\/price-history/i;
   const VIEW_FLAG = "wmq_view";
 
   const emit = (url, data) => {

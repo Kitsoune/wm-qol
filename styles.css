@@ -148,6 +148,9 @@
   border: 1px solid var(--wmq-line); color: var(--wmq-text); font: inherit;
 }
 #wmq-root .wmq-num { width: 96px; margin-left: auto; }
+#wmq-root .wmq-range { display: flex; align-items: center; gap: 8px; }
+#wmq-root .wmq-range .wmq-num { width: 80px; margin-left: 0; }
+#wmq-root select.wmq-search { width: 100%; }
 #wmq-root .wmq-list-head { font-size: 12px; color: var(--wmq-mute); margin-top: -6px; }
 #wmq-root .wmq-list { margin: -6px 0 0; padding: 0; list-style: none; }
 #wmq-root .wmq-list li { display: flex; gap: 8px; align-items: center; padding: 5px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.05); }

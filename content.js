@@ -389,7 +389,7 @@
     let total = null;
     let pageSize = 0;
     const itemsOf = (d) => (Array.isArray(d?.collection) ? d.collection : []);
-    const remember = (items) => items.forEach((it) => it?.card?.id && seen.add(it.card.id));
+    const remember = (items) => items.forEach((it) => it?.id && seen.add(it.id));
     const build = (complete) => {
       const found = {};
       const list = [];
@@ -442,8 +442,8 @@
         setProgress(`Collection : ${total - seen.size} cartes manquantes, nouvelle lecture…`);
         await runPages(0, lastPage, (p, items) => {
           for (const it of items) {
-            if (it?.card?.id && !seen.has(it.card.id)) {
-              seen.add(it.card.id);
+            if (it?.id && !seen.has(it.id)) {
+              seen.add(it.id);
               extras.push(it);
             }
           }

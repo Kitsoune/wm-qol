@@ -22,7 +22,7 @@
   const PAGE_DELAY_MS = 100;
   const PAGE_CONCURRENCY = 4;
   const FRESH_MS = 10 * 60 * 1000;
-  const MAX_PAGES = 500;
+  const MAX_PAGES = 5000;
   const IDS_REUSE_MS = 60 * 60 * 1000;
   const OLD_PRICE_MS = 7 * 24 * 3600 * 1000;
   const HIST_DAYS = 90;
@@ -268,9 +268,9 @@
     }
     const list = viewList(raw.list, prices, ids, view);
     const size = Number(params.get("limit") || params.get("per_page") || params.get("pageSize")) || raw.pageSize || req.size || 24;
-    const page = Math.max(1, parseInt(params.get("page"), 10) || 1);
+    const page = Math.max(0, parseInt(params.get("page"), 10) || 0);
     note(missing ? `${fmt(missing)} cartes de ton classement sont absentes de la liste lue : lance « Tout rafraîchir ».` : "");
-    reply({ items: list.slice((page - 1) * size, page * size), total: list.length });
+    reply({ items: list.slice(page * size, (page + 1) * size), total: list.length });
   }
 
   const canResync = () => Date.now() - (Number(sessionStorage.getItem("wmq_resync")) || 0) >= 60000;
@@ -419,28 +419,28 @@
     };
 
     setProgress("Collection : page 1…");
-    const first = await fetchCollectionPage(1, 1, abort, shouldStop);
+    const first = await fetchCollectionPage(0, 1, abort, shouldStop);
     if (!first) return build(false);
     const firstItems = itemsOf(first);
     if (!firstItems.length) return build(true);
-    results.set(1, firstItems);
+    results.set(0, firstItems);
     remember(firstItems);
     pageSize = firstItems.length;
     if (Number.isFinite(first.total)) total = first.total;
 
-    const lastPage = total > 0 ? Math.min(MAX_PAGES, Math.ceil(total / pageSize)) : null;
+    const lastPage = total > 0 ? Math.min(MAX_PAGES, Math.ceil(total / pageSize)) - 1 : null;
     if (lastPage) {
-      await runPages(2, lastPage, (p, items) => {
+      await runPages(1, lastPage, (p, items) => {
         results.set(p, items);
         remember(items);
-        setProgress(`Collection : ${results.size}/${lastPage} pages…`, results.size / lastPage);
+        setProgress(`Collection : ${results.size}/${lastPage + 1} pages…`, results.size / (lastPage + 1));
       });
-      if (shouldStop() || results.size < lastPage) return build(false);
+      if (shouldStop() || results.size < lastPage + 1) return build(false);
 
       for (let pass = 0; pass < 2 && seen.size < total && !shouldStop(); pass++) {
         const before = seen.size;
         setProgress(`Collection : ${total - seen.size} cartes manquantes, nouvelle lecture…`);
-        await runPages(1, lastPage, (p, items) => {
+        await runPages(0, lastPage, (p, items) => {
           for (const it of items) {
             if (it?.card?.id && !seen.has(it.card.id)) {
               seen.add(it.card.id);
@@ -452,10 +452,10 @@
       }
     }
 
-    let page = (lastPage || 1) + 1;
+    let page = (lastPage || 0) + 1;
     let prevFirst = null;
     while (page <= MAX_PAGES && !shouldStop()) {
-      setProgress(`Collection : page ${page}…`);
+      setProgress(`Collection : page ${page + 1}…`);
       const data = await fetchCollectionPage(page, 0, abort, shouldStop);
       if (!data) return build(false);
       const items = itemsOf(data);

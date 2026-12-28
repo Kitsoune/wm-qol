@@ -1,5 +1,5 @@
 (() => {
-  const { norm, rarityCode, entryPrice, priceOf, mergePrices, maxMerge, globalActive, viewList } = WMQ;
+  const { norm, rarityCode, entryPrice, priceOf, mergePrices, maxMerge, globalActive, viewList, historyPrices } = WMQ;
 
   const K = {
     prices: "wmq_prices",
@@ -22,7 +22,7 @@
   const PAGE_DELAY_MS = 100;
   const PAGE_CONCURRENCY = 4;
   const FRESH_MS = 10 * 60 * 1000;
-  const MAX_PAGES = 500;
+  const MAX_PAGES = 5000;
   const IDS_REUSE_MS = 60 * 60 * 1000;
   const OLD_PRICE_MS = 7 * 24 * 3600 * 1000;
   const HIST_DAYS = 90;
@@ -140,16 +140,13 @@
     scheduleUI();
   }
 
-  function handleSummary(node) {
-    if (!node || typeof node !== "object" || !node.summary || !node.wikipedia_title) return false;
-    let got = false;
-    for (const [code, v] of Object.entries(node.summary)) {
-      if (v && typeof v.average === "number") {
-        setPrice(node.wikipedia_title, code.toUpperCase(), Math.round(v.average));
-        got = true;
-      }
-    }
-    return got ? "price" : "empty";
+  function handleSummary(cardId, node) {
+    const info = ids[cardId] || ids[String(cardId).toLowerCase()];
+    const found = historyPrices(node);
+    if (!info || !found) return false;
+    const codes = Object.keys(found);
+    for (const code of codes) setPrice(info.name, code, found[code]);
+    return codes.length ? "price" : "empty";
   }
 
   const missingFromList = () => {
@@ -203,9 +200,9 @@
     try {
       if (e.data.type === "view-req") return answerView(e.data);
       const url = String(e.data.url || "");
-      const m = /cards\/([0-9a-f-]{36})\/sales/i.exec(url);
+      const m = /cards\/([0-9a-f-]{36})\/price-history/i.exec(url);
       if (m) {
-        if (ids[m[1].toLowerCase()] || ids[m[1]]) handleSummary(e.data.data);
+        handleSummary(m[1], e.data.data);
         return;
       }
       if (ownCollectionUrl(url) && collectCollection(e.data.data)) {
@@ -220,17 +217,17 @@
     let owned = null;
     for (const el of document.querySelectorAll("div, section, aside")) {
       const t = el.innerText;
-      if (!t || t.length > 400 || !/MOYENNE/i.test(t) || !/MARCH[ÉE]\s*·/i.test(t)) continue;
-      if ([...el.children].some((c) => /MOYENNE/i.test(c.innerText || "") && /MARCH[ÉE]\s*·/i.test(c.innerText || ""))) continue;
+      if (!t || t.length > 400 || !/MOYEN/i.test(t) || !/MARCH[ÉE]\s*·/i.test(t)) continue;
+      if ([...el.children].some((c) => /MOYEN/i.test(c.innerText || "") && /MARCH[ÉE]\s*·/i.test(c.innerText || ""))) continue;
       const lines = t.split("\n").map((l) => l.trim()).filter(Boolean);
       const iM = lines.findIndex((l) => /^MARCH[ÉE]\s*·/i.test(l));
       const iA = lines.findIndex((l) => /^MOYENNE$/i.test(l));
-      if (iM < 1 || iA < 0) continue;
+      if (iM < 1) continue;
       const name = lines[iM - 1];
       owned = owned || nameRarityMap();
       if (!(norm(name) in owned)) continue;
       const code = owned[norm(name)] || firstLetter(lines[iM].split("·")[1]);
-      const avg = lines.slice(iA + 1).map(toNum).find(Number.isFinite);
+      const avg = lines.slice((iA >= 0 ? iA : iM) + 1).map(toNum).find(Number.isFinite);
       if (Number.isFinite(avg)) setPrice(name, code, avg);
     }
   }
@@ -271,9 +268,9 @@
     }
     const list = viewList(raw.list, prices, ids, view);
     const size = Number(params.get("limit") || params.get("per_page") || params.get("pageSize")) || raw.pageSize || req.size || 24;
-    const page = Math.max(1, parseInt(params.get("page"), 10) || 1);
+    const page = Math.max(0, parseInt(params.get("page"), 10) || 0);
     note(missing ? `${fmt(missing)} cartes de ton classement sont absentes de la liste lue : lance « Tout rafraîchir ».` : "");
-    reply({ items: list.slice((page - 1) * size, page * size), total: list.length });
+    reply({ items: list.slice(page * size, (page + 1) * size), total: list.length });
   }
 
   const canResync = () => Date.now() - (Number(sessionStorage.getItem("wmq_resync")) || 0) >= 60000;
@@ -392,7 +389,7 @@
     let total = null;
     let pageSize = 0;
     const itemsOf = (d) => (Array.isArray(d?.collection) ? d.collection : []);
-    const remember = (items) => items.forEach((it) => it?.card?.id && seen.add(it.card.id));
+    const remember = (items) => items.forEach((it) => it?.id && seen.add(it.id));
     const build = (complete) => {
       const found = {};
       const list = [];
@@ -422,31 +419,31 @@
     };
 
     setProgress("Collection : page 1…");
-    const first = await fetchCollectionPage(1, 1, abort, shouldStop);
+    const first = await fetchCollectionPage(0, 1, abort, shouldStop);
     if (!first) return build(false);
     const firstItems = itemsOf(first);
     if (!firstItems.length) return build(true);
-    results.set(1, firstItems);
+    results.set(0, firstItems);
     remember(firstItems);
     pageSize = firstItems.length;
     if (Number.isFinite(first.total)) total = first.total;
 
-    const lastPage = total > 0 ? Math.min(MAX_PAGES, Math.ceil(total / pageSize)) : null;
+    const lastPage = total > 0 ? Math.min(MAX_PAGES, Math.ceil(total / pageSize)) - 1 : null;
     if (lastPage) {
-      await runPages(2, lastPage, (p, items) => {
+      await runPages(1, lastPage, (p, items) => {
         results.set(p, items);
         remember(items);
-        setProgress(`Collection : ${results.size}/${lastPage} pages…`, results.size / lastPage);
+        setProgress(`Collection : ${results.size}/${lastPage + 1} pages…`, results.size / (lastPage + 1));
       });
-      if (shouldStop() || results.size < lastPage) return build(false);
+      if (shouldStop() || results.size < lastPage + 1) return build(false);
 
       for (let pass = 0; pass < 2 && seen.size < total && !shouldStop(); pass++) {
         const before = seen.size;
         setProgress(`Collection : ${total - seen.size} cartes manquantes, nouvelle lecture…`);
-        await runPages(1, lastPage, (p, items) => {
+        await runPages(0, lastPage, (p, items) => {
           for (const it of items) {
-            if (it?.card?.id && !seen.has(it.card.id)) {
-              seen.add(it.card.id);
+            if (it?.id && !seen.has(it.id)) {
+              seen.add(it.id);
               extras.push(it);
             }
           }
@@ -455,10 +452,10 @@
       }
     }
 
-    let page = (lastPage || 1) + 1;
+    let page = (lastPage || 0) + 1;
     let prevFirst = null;
     while (page <= MAX_PAGES && !shouldStop()) {
-      setProgress(`Collection : page ${page}…`);
+      setProgress(`Collection : page ${page + 1}…`);
       const data = await fetchCollectionPage(page, 0, abort, shouldStop);
       if (!data) return build(false);
       const items = itemsOf(data);
@@ -548,7 +545,7 @@
         const item = queue[idx++];
         const [id] = item;
         try {
-          const res = await fetch(`/api/marketplace/cards/${id}/sales?scope=summary`, { credentials: "same-origin" });
+          const res = await fetch(`/api/marketplace/cards/${id}/price-history`, { credentials: "same-origin" });
           if (res.status === 429 || res.status >= 500) {
             failures++;
             if (failures >= 6) {
@@ -577,7 +574,7 @@
             let r = false;
             if (res.ok) {
               try {
-                r = handleSummary(await res.json());
+                r = handleSummary(id, await res.json());
               } catch (_) {}
             }
             checked[id] = Date.now();

@@ -83,7 +83,8 @@ Le bouton rond en bas à droite ouvre le panneau (raccourci : `Alt+Maj+Q`).
 * **Top prix / Doublons** : classements de toute la collection, avec filtre par nom.
 * **Stats** : valeur du compte, moyenne, médiane, courbe d'évolution (un relevé par jour de scan), détail par rareté.
 * **Réglages** : badges, prix abrégés, scan doux, panneau à gauche, surlignage des cartes au-dessus d'un prix, export CSV, effacement des prix.
-* **Mémorisation manuelle** : ouvre une de tes cartes puis « Mettre aux enchères » : le prix moyen affiché est enregistré.
+* **Prix retenu** : la moyenne de la dernière semaine avec des ventes, pour chaque rareté (la même que « Prix moyen de la semaine » dans l'onglet Marché d'une carte et dans « Mettre aux enchères »).
+* **Mémorisation manuelle** : ouvre une de tes cartes puis son onglet « Marché » ou « Mettre aux enchères » : le prix moyen affiché est enregistré.
 
 ## Développement
 

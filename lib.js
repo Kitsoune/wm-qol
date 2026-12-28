@@ -57,7 +57,22 @@ const WMQ = (() => {
     return rows.map((x) => x.it);
   }
 
-  return { norm, rarityCode, entryPrice, priceOf, mergePrices, maxMerge, globalActive, viewList };
+  function historyPrices(h) {
+    const out = {};
+    if (!h || typeof h !== "object" || !h.by_rarity || typeof h.by_rarity !== "object") return null;
+    const latest = (rows) =>
+      (Array.isArray(rows) ? rows : [])
+        .filter((w) => w && typeof w.avg === "number" && Number.isFinite(w.avg) && (w.count == null || w.count > 0))
+        .sort((a, b) => String(a.start).localeCompare(String(b.start)))
+        .pop();
+    for (const [code, v] of Object.entries(h.by_rarity)) {
+      const w = latest(v?.weekly) || latest(v?.monthly);
+      if (w) out[rarityCode(code)] = Math.round(w.avg);
+    }
+    return out;
+  }
+
+  return { norm, rarityCode, entryPrice, priceOf, mergePrices, maxMerge, globalActive, viewList, historyPrices };
 })();
 
 if (typeof module !== "undefined") module.exports = WMQ;
